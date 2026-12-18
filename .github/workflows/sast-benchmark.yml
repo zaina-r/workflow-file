@@ -1,0 +1,123 @@
+
+name: SAST Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "GitHub repository (owner/repo)"
+        required: true
+        type: string
+      record_id:
+        description: "Benchmark record ID"
+        required: true
+        type: string
+      state:
+        description: "pre_fix or post_fix"
+        required: true
+        type: choice
+        options:
+          - pre_fix
+          - post_fix
+      commit_sha:
+        description: "Exact commit SHA to scan"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout target repository at exact commit
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.commit_sha }}
+          token: ${{ secrets.BENCHMARK_REPO_TOKEN }}
+          path: target
+          fetch-depth: 0
+
+      - name: Record benchmark metadata
+        run: |
+          echo "Repository: ${{ inputs.repository }}"
+          echo "Record: ${{ inputs.record_id }}"
+          echo "State: ${{ inputs.state }}"
+          echo "Requested SHA: ${{ inputs.commit_sha }}"
+          echo "Checked out SHA:"
+          git -C target rev-parse HEAD
+          git -C target rev-parse HEAD > target/checked_out_sha.txt
+
+      - name: Install Semgrep
+        run: pip install semgrep
+
+      - name: Run Semgrep CE
+        continue-on-error: true
+        working-directory: target
+        run: |
+          semgrep scan \
+            --oss-only \
+            --config p/python \
+            --sarif-output=semgrep_ce.sarif \
+            .
+
+      - name: Run Semgrep AppSec Pro
+        continue-on-error: true
+        working-directory: target
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+        run: |
+          if [ -z "$SEMGREP_APP_TOKEN" ]; then
+            echo "Semgrep AppSec token missing; skipped."
+            exit 0
+          fi
+
+          semgrep scan \
+            --pro \
+            --config p/python \
+            --sarif-output=semgrep_appsec.sarif \
+            .
+
+      - name: Install Snyk
+        run: npm install --global snyk
+
+      - name: Run Snyk Code
+        continue-on-error: true
+        working-directory: target
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          if [ -z "$SNYK_TOKEN" ]; then
+            echo "Snyk token missing; skipped."
+            exit 0
+          fi
+
+          snyk code test \
+            --sarif-file-output=snyk_code.sarif
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: python
+          source-root: target
+          queries: security-extended
+
+      - name: Analyze with CodeQL
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/benchmark/${{ inputs.record_id }}/${{ inputs.state }}"
+          output: target/codeql.sarif
+          upload: false
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sast-${{ inputs.record_id }}-${{ inputs.state }}-${{ inputs.commit_sha }}
+          path: target/
+          if-no-files-found: warn
+          retention-days: 30
