@@ -89,7 +89,7 @@ jobs:
         continue-on-error: true
         working-directory: target
         env:
-          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+          SNYK_TOKEN: ${{ secrets.SNYK_SAST }}
         run: |
           if [ -z "$SNYK_TOKEN" ]; then
             echo "Snyk token missing; skipped."
