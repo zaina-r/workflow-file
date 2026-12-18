@@ -26,6 +26,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  security-events: read
 
 jobs:
   scan:
@@ -111,7 +113,8 @@ jobs:
         with:
           category: "/benchmark/${{ inputs.record_id }}/${{ inputs.state }}"
           output: target/codeql.sarif
-          upload: false
+          upload: never
+          upload-database: false
 
       - name: Upload benchmark results
         if: always()
