@@ -113,7 +113,8 @@ jobs:
         with:
           category: "/benchmark/${{ inputs.record_id }}/${{ inputs.state }}"
           output: target/codeql.sarif
-          upload: never
+          checkout_path: target
+          upload: false
           upload-database: false
 
       - name: Upload benchmark results
