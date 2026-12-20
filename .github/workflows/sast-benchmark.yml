@@ -88,18 +88,32 @@ jobs:
         run: npm install --global snyk
 
       - name: Run Snyk Code
-        continue-on-error: true
         working-directory: target
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_SAST }}
         run: |
-          if [ -z "$SNYK_TOKEN" ]; then
-            echo "Snyk token missing; skipped."
-            exit 0
+          snyk --version
+
+          set +e
+          snyk code test --sarif-file-output=snyk_code.sarif
+          EXIT_CODE=$?
+          set -e
+
+          echo "$EXIT_CODE" > snyk_status.txt
+
+          echo "Snyk exit code: $EXIT_CODE"
+
+          if [ -f snyk_code.sarif ]; then
+            echo "Snyk SARIF successfully created"
+          else
+            echo "Snyk SARIF was not created"
           fi
 
-          snyk code test \
-            --sarif-file-output=snyk_code.sarif
+          if [ "$EXIT_CODE" -eq 0 ] || [ "$EXIT_CODE" -eq 1 ]; then
+            exit 0
+          else
+            exit "$EXIT_CODE"
+          fi
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
