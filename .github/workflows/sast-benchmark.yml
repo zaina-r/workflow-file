@@ -103,11 +103,12 @@ jobs:
 
           echo "Snyk exit code: $EXIT_CODE"
 
-          if [ -f snyk_code.sarif ]; then
-            echo "Snyk SARIF successfully created"
-          else
-            echo "Snyk SARIF was not created"
+          if [ ! -s snyk_code.sarif ]; then
+            echo "ERROR: Snyk SARIF file is missing or empty."
+            exit 1
           fi
+
+          echo "Snyk SARIF successfully created."
 
           if [ "$EXIT_CODE" -eq 0 ] || [ "$EXIT_CODE" -eq 1 ]; then
             exit 0
@@ -136,6 +137,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sast-${{ inputs.record_id }}-${{ inputs.state }}-${{ inputs.commit_sha }}
-          path: target/
+          path: |
+            target/semgrep_ce.sarif
+            target/semgrep_appsec.sarif
+            target/snyk_code.sarif
+            target/snyk_status.txt
+            target/codeql.sarif
+            target/checked_out_sha.txt
           if-no-files-found: warn
           retention-days: 30
