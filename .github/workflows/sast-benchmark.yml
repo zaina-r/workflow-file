@@ -1,5 +1,5 @@
 
-name: SAST Benchmark
+name: SAST Test
 
 on:
   workflow_dispatch:
