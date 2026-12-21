@@ -1,4 +1,3 @@
-
 name: SAST Test
 
 on:
@@ -44,8 +43,14 @@ jobs:
           path: target
           fetch-depth: 0
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Record benchmark metadata
         run: |
+          mkdir -p target/_meta
           echo "Repository: ${{ inputs.repository }}"
           echo "Record: ${{ inputs.record_id }}"
           echo "State: ${{ inputs.state }}"
@@ -55,17 +60,32 @@ jobs:
           git -C target rev-parse HEAD > target/checked_out_sha.txt
 
       - name: Install Semgrep
-        run: pip install semgrep
+        run: |
+          mkdir -p target/_meta
+          set +e
+          pip install semgrep > target/_meta/install_semgrep.log 2>&1
+          RC=$?
+          set -e
+          echo "$RC" > target/_meta/install_semgrep.rc
+          if [ "$RC" -ne 0 ]; then
+            echo "ERROR: Semgrep install failed (rc=$RC)"
+            exit "$RC"
+          fi
 
       - name: Run Semgrep CE
         continue-on-error: true
         working-directory: target
         run: |
+          mkdir -p _meta
+          set +e
           semgrep scan \
             --oss-only \
             --config p/python \
             --sarif-output=semgrep_ce.sarif \
-            .
+            . > _meta/semgrep_ce.log 2>&1
+          RC=$?
+          set -e
+          echo "$RC" > _meta/semgrep_ce.rc
 
       - name: Run Semgrep AppSec Pro
         continue-on-error: true
@@ -73,50 +93,74 @@ jobs:
         env:
           SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
         run: |
+          mkdir -p _meta
           if [ -z "$SEMGREP_APP_TOKEN" ]; then
-            echo "Semgrep AppSec token missing; skipped."
+            echo "Semgrep AppSec token missing; skipped." > _meta/semgrep_appsec.log
+            echo "skipped_missing_token" > _meta/semgrep_appsec.rc
             exit 0
           fi
-
+          set +e
           semgrep scan \
             --pro \
             --config p/python \
             --sarif-output=semgrep_appsec.sarif \
-            .
+            . > _meta/semgrep_appsec.log 2>&1
+          RC=$?
+          set -e
+          echo "$RC" > _meta/semgrep_appsec.rc
 
       - name: Install Snyk
-        run: npm install --global snyk
+        run: |
+          mkdir -p target/_meta
+          set +e
+          npm install --global snyk > target/_meta/install_snyk.log 2>&1
+          RC=$?
+          set -e
+          echo "$RC" > target/_meta/install_snyk.rc
+          if [ "$RC" -ne 0 ]; then
+            echo "ERROR: Snyk install failed (rc=$RC)"
+            exit "$RC"
+          fi
 
       - name: Run Snyk Code
+        continue-on-error: true
         working-directory: target
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_SAST }}
         run: |
-          snyk --version
+          mkdir -p _meta
+          if [ -z "$SNYK_TOKEN" ]; then
+            echo "Snyk token missing; skipped." > _meta/snyk_code.log
+            echo "skipped_missing_token" > _meta/snyk_code.rc
+            exit 0
+          fi
 
-          set +e
-          snyk code test --sarif-file-output=snyk_code.sarif
-          EXIT_CODE=$?
-          set -e
+          {
+            snyk --version
+            set +e
+            snyk code test --sarif-file-output=snyk_code.sarif
+            RC=$?
+            set -e
+            echo "Snyk exit code: $RC"
+          } > _meta/snyk_code.log 2>&1
 
-          echo "$EXIT_CODE" > snyk_status.txt
-
-          echo "Snyk exit code: $EXIT_CODE"
+          echo "$RC" > _meta/snyk_code.rc
+          echo "$RC" > snyk_status.txt
 
           if [ ! -s snyk_code.sarif ]; then
-            echo "ERROR: Snyk SARIF file is missing or empty."
+            echo "ERROR: Snyk SARIF file is missing or empty." >> _meta/snyk_code.log
             exit 1
           fi
 
-          echo "Snyk SARIF successfully created."
-
-          if [ "$EXIT_CODE" -eq 0 ] || [ "$EXIT_CODE" -eq 1 ]; then
+          if [ "$RC" -eq 0 ] || [ "$RC" -eq 1 ]; then
             exit 0
           else
-            exit "$EXIT_CODE"
+            exit "$RC"
           fi
 
       - name: Initialize CodeQL
+        continue-on-error: true
+        id: codeql_init
         uses: github/codeql-action/init@v4
         with:
           languages: python
@@ -124,6 +168,8 @@ jobs:
           queries: security-extended
 
       - name: Analyze with CodeQL
+        if: steps.codeql_init.outcome == 'success'
+        continue-on-error: true
         uses: github/codeql-action/analyze@v4
         with:
           category: "/benchmark/${{ inputs.record_id }}/${{ inputs.state }}"
@@ -132,12 +178,105 @@ jobs:
           upload: false
           upload-database: false
 
+      - name: Record CodeQL outcome
+        if: always()
+        working-directory: target
+        run: |
+          mkdir -p _meta
+          if [ -f _meta/codeql.rc ]; then
+            exit 0
+          fi
+          if [ "${{ steps.codeql_init.outcome }}" != "success" ]; then
+            echo "skipped_init_failed" > _meta/codeql.rc
+            echo "CodeQL init did not succeed (${{ steps.codeql_init.outcome }})." > _meta/codeql.log
+          elif [ -s codeql.sarif ]; then
+            echo "0" > _meta/codeql.rc
+            echo "CodeQL SARIF created." > _meta/codeql.log
+          else
+            echo "1" > _meta/codeql.rc
+            echo "CodeQL analyze completed without non-empty SARIF." > _meta/codeql.log
+          fi
+
+      - name: Write run manifest
+        if: always()
+        working-directory: target
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          tools = {
+              "semgrep_ce": "semgrep_ce.sarif",
+              "semgrep_appsec": "semgrep_appsec.sarif",
+              "snyk_code": "snyk_code.sarif",
+              "codeql": "codeql.sarif",
+          }
+          meta = pathlib.Path("_meta")
+          sha_file = pathlib.Path("checked_out_sha.txt")
+
+          manifest = {
+              "repository": os.environ.get("REPOSITORY"),
+              "record_id": os.environ.get("RECORD_ID"),
+              "state": os.environ.get("STATE"),
+              "requested_commit_sha": os.environ.get("REQUESTED_SHA"),
+              "checked_out_sha": sha_file.read_text().strip() if sha_file.exists() else None,
+              "tools": {},
+          }
+
+          for name, sarif in tools.items():
+              rc_path = meta / f"{name}.rc"
+              log_path = meta / f"{name}.log"
+              rc = rc_path.read_text().strip() if rc_path.exists() else "not_recorded"
+              sarif_path = pathlib.Path(sarif)
+              exists = sarif_path.exists()
+              size = sarif_path.stat().st_size if exists else 0
+
+              if rc.startswith("skipped"):
+                  status = "skipped"
+                  ran = False
+              elif rc == "not_recorded":
+                  status = "did_not_run"
+                  ran = False
+              elif name == "snyk_code" and rc not in ("0", "1"):
+                  status = "error"
+                  ran = True
+              elif name != "snyk_code" and rc != "0":
+                  status = "error"
+                  ran = True
+              elif not exists or size == 0:
+                  status = "error_empty_sarif"
+                  ran = True
+              else:
+                  status = "ran_check_results"
+                  ran = True
+
+              manifest["tools"][name] = {
+                  "ran": ran,
+                  "status": status,
+                  "exit_code": rc,
+                  "sarif_exists": exists,
+                  "sarif_bytes": size,
+                  "log_file": f"_meta/{name}.log" if log_path.exists() else None,
+              }
+
+          pathlib.Path("manifest.json").write_text(json.dumps(manifest, indent=2))
+          print(json.dumps(manifest, indent=2))
+          PY
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          RECORD_ID: ${{ inputs.record_id }}
+          STATE: ${{ inputs.state }}
+          REQUESTED_SHA: ${{ inputs.commit_sha }}
+
       - name: Upload benchmark results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sast-${{ inputs.record_id }}-${{ inputs.state }}-${{ inputs.commit_sha }}
           path: |
+            target/manifest.json
+            target/_meta/**
             target/semgrep_ce.sarif
             target/semgrep_appsec.sarif
             target/snyk_code.sarif
