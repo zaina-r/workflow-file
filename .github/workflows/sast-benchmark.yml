@@ -137,7 +137,7 @@ jobs:
 
   semgrep_appsec:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     outputs:
       outcome: ${{ steps.summary.outputs.outcome }}
     steps:
@@ -188,7 +188,7 @@ jobs:
 
       - name: Run Semgrep AppSec Pro
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 15
         working-directory: target
         env:
           SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
@@ -212,7 +212,7 @@ jobs:
       - name: Record Semgrep AppSec outcome
         id: summary
         if: always()
-        timeout-minutes: 15
+        timeout-minutes: 10
         working-directory: target
         run: |
           RC=$(cat _meta/semgrep_appsec.rc 2>/dev/null || echo "not_recorded")
@@ -360,7 +360,7 @@ jobs:
 
   codeql:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     outputs:
       outcome: ${{ steps.summary.outputs.outcome }}
     steps:
@@ -382,7 +382,7 @@ jobs:
 
       - name: Initialize CodeQL
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 10
         id: codeql_init
         uses: github/codeql-action/init@v4
         with:
@@ -393,7 +393,7 @@ jobs:
       - name: Analyze with CodeQL
         if: steps.codeql_init.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 15
         uses: github/codeql-action/analyze@v4
         with:
           category: "/benchmark/${{ inputs.record_id }}/${{ inputs.state }}"
