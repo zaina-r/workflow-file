@@ -29,26 +29,39 @@ permissions:
   security-events: read
 
 jobs:
-  scan:
+  semgrep_ce:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-
+    timeout-minutes: 15
+    outputs:
+      outcome: ${{ steps.summary.outputs.outcome }}
     steps:
       - name: Checkout target repository at exact commit
         uses: actions/checkout@v4
+        timeout-minutes: 10
         with:
           repository: ${{ inputs.repository }}
           ref: ${{ inputs.commit_sha }}
           token: ${{ secrets.BENCHMARK_REPO_TOKEN }}
           path: target
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Set up Python
         uses: actions/setup-python@v5
+        timeout-minutes: 10
         with:
           python-version: "3.12"
 
+      - name: Cache pip
+        uses: actions/cache@v4
+        timeout-minutes: 10
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-semgrep-${{ hashFiles('**/requirements*.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-semgrep-
+
       - name: Record benchmark metadata
+        timeout-minutes: 10
         run: |
           mkdir -p target/_meta
           echo "Repository: ${{ inputs.repository }}"
@@ -60,6 +73,7 @@ jobs:
           git -C target rev-parse HEAD > target/checked_out_sha.txt
 
       - name: Install Semgrep
+        timeout-minutes: 10
         run: |
           mkdir -p target/_meta
           set +e
@@ -74,6 +88,7 @@ jobs:
 
       - name: Run Semgrep CE
         continue-on-error: true
+        timeout-minutes: 15
         working-directory: target
         run: |
           mkdir -p _meta
@@ -87,8 +102,93 @@ jobs:
           set -e
           echo "$RC" > _meta/semgrep_ce.rc
 
+      - name: Record Semgrep CE outcome
+        id: summary
+        if: always()
+        timeout-minutes: 10
+        working-directory: target
+        run: |
+          RC=$(cat _meta/semgrep_ce.rc 2>/dev/null || echo "not_recorded")
+          if [ "$RC" = "0" ] && [ -s semgrep_ce.sarif ]; then
+            OUTCOME="ran_check_results"
+          elif [ ! -f semgrep_ce.sarif ] || [ ! -s semgrep_ce.sarif ]; then
+            OUTCOME="error_empty_sarif"
+          else
+            OUTCOME="error"
+          fi
+          echo "outcome=$OUTCOME" >> "$GITHUB_OUTPUT"
+          echo "### semgrep_ce: \`$OUTCOME\` (rc=\`$RC\`)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload semgrep_ce part
+        if: steps.summary.outputs.outcome == 'ran_check_results'
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: part-semgrep-ce-${{ inputs.record_id }}-${{ inputs.state }}-${{ inputs.commit_sha }}
+          path: |
+            target/_meta/install_semgrep.rc
+            target/_meta/install_semgrep.log
+            target/_meta/semgrep_ce.rc
+            target/_meta/semgrep_ce.log
+            target/semgrep_ce.sarif
+            target/checked_out_sha.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  semgrep_appsec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      outcome: ${{ steps.summary.outputs.outcome }}
+    steps:
+      - name: Checkout target repository at exact commit
+        uses: actions/checkout@v4
+        timeout-minutes: 10
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.commit_sha }}
+          token: ${{ secrets.BENCHMARK_REPO_TOKEN }}
+          path: target
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: "3.12"
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        timeout-minutes: 10
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-semgrep-${{ hashFiles('**/requirements*.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-semgrep-
+
+      - name: Record benchmark metadata
+        timeout-minutes: 10
+        run: |
+          mkdir -p target/_meta
+          git -C target rev-parse HEAD > target/checked_out_sha.txt
+
+      - name: Install Semgrep
+        timeout-minutes: 10
+        run: |
+          mkdir -p target/_meta
+          set +e
+          pip install semgrep > target/_meta/install_semgrep.log 2>&1
+          RC=$?
+          set -e
+          echo "$RC" > target/_meta/install_semgrep.rc
+          if [ "$RC" -ne 0 ]; then
+            echo "ERROR: Semgrep install failed (rc=$RC)"
+            exit "$RC"
+          fi
+
       - name: Run Semgrep AppSec Pro
         continue-on-error: true
+        timeout-minutes: 15
         working-directory: target
         env:
           SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
@@ -109,7 +209,71 @@ jobs:
           set -e
           echo "$RC" > _meta/semgrep_appsec.rc
 
+      - name: Record Semgrep AppSec outcome
+        id: summary
+        if: always()
+        timeout-minutes: 10
+        working-directory: target
+        run: |
+          RC=$(cat _meta/semgrep_appsec.rc 2>/dev/null || echo "not_recorded")
+          if [[ "$RC" == skipped* ]]; then
+            OUTCOME="skipped"
+          elif [ "$RC" = "0" ] && [ -s semgrep_appsec.sarif ]; then
+            OUTCOME="ran_check_results"
+          elif [ ! -f semgrep_appsec.sarif ] || [ ! -s semgrep_appsec.sarif ]; then
+            OUTCOME="error_empty_sarif"
+          else
+            OUTCOME="error"
+          fi
+          echo "outcome=$OUTCOME" >> "$GITHUB_OUTPUT"
+          echo "### semgrep_appsec: \`$OUTCOME\` (rc=\`$RC\`)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload semgrep_appsec part
+        if: steps.summary.outputs.outcome == 'ran_check_results'
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: part-semgrep-appsec-${{ inputs.record_id }}-${{ inputs.state }}-${{ inputs.commit_sha }}
+          path: |
+            target/_meta/semgrep_appsec.rc
+            target/_meta/semgrep_appsec.log
+            target/semgrep_appsec.sarif
+          if-no-files-found: error
+          retention-days: 1
+
+  snyk_code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      outcome: ${{ steps.summary.outputs.outcome }}
+    steps:
+      - name: Checkout target repository at exact commit
+        uses: actions/checkout@v4
+        timeout-minutes: 10
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.commit_sha }}
+          token: ${{ secrets.BENCHMARK_REPO_TOKEN }}
+          path: target
+          fetch-depth: 1
+
+      - name: Cache npm
+        uses: actions/cache@v4
+        timeout-minutes: 10
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-snyk
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: Record benchmark metadata
+        timeout-minutes: 10
+        run: |
+          mkdir -p target/_meta
+          git -C target rev-parse HEAD > target/checked_out_sha.txt
+
       - name: Install Snyk
+        timeout-minutes: 10
         run: |
           mkdir -p target/_meta
           set +e
@@ -124,6 +288,7 @@ jobs:
 
       - name: Run Snyk Code
         continue-on-error: true
+        timeout-minutes: 15
         working-directory: target
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_SAST }}
@@ -158,8 +323,66 @@ jobs:
             exit "$RC"
           fi
 
+      - name: Record Snyk Code outcome
+        id: summary
+        if: always()
+        timeout-minutes: 10
+        working-directory: target
+        run: |
+          RC=$(cat _meta/snyk_code.rc 2>/dev/null || echo "not_recorded")
+          if [[ "$RC" == skipped* ]]; then
+            OUTCOME="skipped"
+          elif [[ "$RC" == "0" || "$RC" == "1" ]] && [ -s snyk_code.sarif ]; then
+            OUTCOME="ran_check_results"
+          elif [ ! -f snyk_code.sarif ] || [ ! -s snyk_code.sarif ]; then
+            OUTCOME="error_empty_sarif"
+          else
+            OUTCOME="error"
+          fi
+          echo "outcome=$OUTCOME" >> "$GITHUB_OUTPUT"
+          echo "### snyk_code: \`$OUTCOME\` (rc=\`$RC\`)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload snyk_code part
+        if: steps.summary.outputs.outcome == 'ran_check_results'
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: part-snyk-code-${{ inputs.record_id }}-${{ inputs.state }}-${{ inputs.commit_sha }}
+          path: |
+            target/_meta/install_snyk.rc
+            target/_meta/install_snyk.log
+            target/_meta/snyk_code.rc
+            target/_meta/snyk_code.log
+            target/snyk_code.sarif
+            target/snyk_status.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      outcome: ${{ steps.summary.outputs.outcome }}
+    steps:
+      - name: Checkout target repository at exact commit
+        uses: actions/checkout@v4
+        timeout-minutes: 10
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.commit_sha }}
+          token: ${{ secrets.BENCHMARK_REPO_TOKEN }}
+          path: target
+          fetch-depth: 1
+
+      - name: Record benchmark metadata
+        timeout-minutes: 10
+        run: |
+          mkdir -p target/_meta
+          git -C target rev-parse HEAD > target/checked_out_sha.txt
+
       - name: Initialize CodeQL
         continue-on-error: true
+        timeout-minutes: 10
         id: codeql_init
         uses: github/codeql-action/init@v4
         with:
@@ -170,6 +393,7 @@ jobs:
       - name: Analyze with CodeQL
         if: steps.codeql_init.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 15
         uses: github/codeql-action/analyze@v4
         with:
           category: "/benchmark/${{ inputs.record_id }}/${{ inputs.state }}"
@@ -179,42 +403,112 @@ jobs:
           upload-database: false
 
       - name: Record CodeQL outcome
+        id: summary
         if: always()
+        timeout-minutes: 10
         working-directory: target
         run: |
           mkdir -p _meta
-          if [ -f _meta/codeql.rc ]; then
-            exit 0
+          if [ ! -f _meta/codeql.rc ]; then
+            if [ "${{ steps.codeql_init.outcome }}" != "success" ]; then
+              echo "skipped_init_failed" > _meta/codeql.rc
+              echo "CodeQL init did not succeed (${{ steps.codeql_init.outcome }})." > _meta/codeql.log
+            elif [ -s codeql.sarif ]; then
+              echo "0" > _meta/codeql.rc
+              echo "CodeQL SARIF created." > _meta/codeql.log
+            else
+              echo "1" > _meta/codeql.rc
+              echo "CodeQL analyze completed without non-empty SARIF." > _meta/codeql.log
+            fi
           fi
-          if [ "${{ steps.codeql_init.outcome }}" != "success" ]; then
-            echo "skipped_init_failed" > _meta/codeql.rc
-            echo "CodeQL init did not succeed (${{ steps.codeql_init.outcome }})." > _meta/codeql.log
-          elif [ -s codeql.sarif ]; then
-            echo "0" > _meta/codeql.rc
-            echo "CodeQL SARIF created." > _meta/codeql.log
+          RC=$(cat _meta/codeql.rc 2>/dev/null || echo "not_recorded")
+          if [[ "$RC" == skipped* ]]; then
+            OUTCOME="skipped"
+          elif [ "$RC" = "0" ] && [ -s codeql.sarif ]; then
+            OUTCOME="ran_check_results"
+          elif [ ! -f codeql.sarif ] || [ ! -s codeql.sarif ]; then
+            OUTCOME="error_empty_sarif"
           else
-            echo "1" > _meta/codeql.rc
-            echo "CodeQL analyze completed without non-empty SARIF." > _meta/codeql.log
+            OUTCOME="error"
           fi
+          echo "outcome=$OUTCOME" >> "$GITHUB_OUTPUT"
+          echo "### codeql: \`$OUTCOME\` (rc=\`$RC\`)" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Write run manifest
-        if: always()
-        working-directory: target
+      - name: Upload codeql part
+        if: steps.summary.outputs.outcome == 'ran_check_results'
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: part-codeql-${{ inputs.record_id }}-${{ inputs.state }}-${{ inputs.commit_sha }}
+          path: |
+            target/_meta/codeql.rc
+            target/_meta/codeql.log
+            target/codeql.sarif
+          if-no-files-found: error
+          retention-days: 1
+
+  finalize_and_upload:
+    runs-on: ubuntu-latest
+    needs: [semgrep_ce, semgrep_appsec, snyk_code, codeql]
+    if: always()
+    timeout-minutes: 15
+    env:
+      REPOSITORY: ${{ inputs.repository }}
+      RECORD_ID: ${{ inputs.record_id }}
+      STATE: ${{ inputs.state }}
+      REQUESTED_SHA: ${{ inputs.commit_sha }}
+      OUT_SEMGREP_CE: ${{ needs.semgrep_ce.outputs.outcome }}
+      OUT_SEMGREP_APPSEC: ${{ needs.semgrep_appsec.outputs.outcome }}
+      OUT_SNYK_CODE: ${{ needs.snyk_code.outputs.outcome }}
+      OUT_CODEQL: ${{ needs.codeql.outputs.outcome }}
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: "3.12"
+
+      - name: Download available tool parts
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/download-artifact@v4
+        with:
+          pattern: part-*-${{ inputs.record_id }}-${{ inputs.state }}-${{ inputs.commit_sha }}
+          merge-multiple: true
+          path: merged
+
+      - name: Assemble manifest & check completeness
+        id: check
+        timeout-minutes: 10
         run: |
           python3 - <<'PY'
           import json
           import os
           import pathlib
+          import shutil
 
-          tools = {
-              "semgrep_ce": "semgrep_ce.sarif",
-              "semgrep_appsec": "semgrep_appsec.sarif",
-              "snyk_code": "snyk_code.sarif",
-              "codeql": "codeql.sarif",
+          base = pathlib.Path("merged")
+          target = pathlib.Path("target")
+          target.mkdir(parents=True, exist_ok=True)
+          (target / "_meta").mkdir(parents=True, exist_ok=True)
+
+          src_root = base / "target" if (base / "target").exists() else base
+          if src_root.exists():
+              for p in src_root.rglob("*"):
+                  if p.is_file():
+                      rel = p.relative_to(src_root)
+                      dest = target / rel
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(p, dest)
+
+          outcomes = {
+              "semgrep_ce": (os.environ.get("OUT_SEMGREP_CE") or "did_not_run", "semgrep_ce.sarif"),
+              "semgrep_appsec": (os.environ.get("OUT_SEMGREP_APPSEC") or "did_not_run", "semgrep_appsec.sarif"),
+              "snyk_code": (os.environ.get("OUT_SNYK_CODE") or "did_not_run", "snyk_code.sarif"),
+              "codeql": (os.environ.get("OUT_CODEQL") or "did_not_run", "codeql.sarif"),
           }
-          meta = pathlib.Path("_meta")
-          sha_file = pathlib.Path("checked_out_sha.txt")
 
+          sha_file = target / "checked_out_sha.txt"
           manifest = {
               "repository": os.environ.get("REPOSITORY"),
               "record_id": os.environ.get("RECORD_ID"),
@@ -224,32 +518,36 @@ jobs:
               "tools": {},
           }
 
-          for name, sarif in tools.items():
-              rc_path = meta / f"{name}.rc"
-              log_path = meta / f"{name}.log"
-              rc = rc_path.read_text().strip() if rc_path.exists() else "not_recorded"
-              sarif_path = pathlib.Path(sarif)
+          all_ok = True
+          summary_lines = ["## SAST Benchmark Run Status", "", "| Tool | Status | SARIF Bytes |", "|---|---|---:|"]
+
+          for name, (outcome, sarif_name) in outcomes.items():
+              rc_path = target / "_meta" / f"{name}.rc"
+              log_path = target / "_meta" / f"{name}.log"
+              sarif_path = target / sarif_name
+              rc = rc_path.read_text().strip() if rc_path.exists() else outcome
               exists = sarif_path.exists()
               size = sarif_path.stat().st_size if exists else 0
 
-              if rc.startswith("skipped"):
-                  status = "skipped"
-                  ran = False
-              elif rc == "not_recorded":
-                  status = "did_not_run"
-                  ran = False
-              elif name == "snyk_code" and rc not in ("0", "1"):
-                  status = "error"
-                  ran = True
-              elif name != "snyk_code" and rc != "0":
-                  status = "error"
-                  ran = True
-              elif not exists or size == 0:
-                  status = "error_empty_sarif"
-                  ran = True
-              else:
+              if outcome == "ran_check_results" and exists and size > 0:
                   status = "ran_check_results"
                   ran = True
+              elif outcome == "skipped":
+                  status = "skipped"
+                  ran = False
+                  all_ok = False
+              elif outcome == "error_empty_sarif":
+                  status = "error_empty_sarif"
+                  ran = True
+                  all_ok = False
+              elif outcome == "did_not_run":
+                  status = "did_not_run"
+                  ran = False
+                  all_ok = False
+              else:
+                  status = "error"
+                  ran = True
+                  all_ok = False
 
               manifest["tools"][name] = {
                   "ran": ran,
@@ -259,19 +557,24 @@ jobs:
                   "sarif_bytes": size,
                   "log_file": f"_meta/{name}.log" if log_path.exists() else None,
               }
+              summary_lines.append(f"| {name} | `{status}` | {size} |")
 
-          pathlib.Path("manifest.json").write_text(json.dumps(manifest, indent=2))
+          (target / "manifest.json").write_text(json.dumps(manifest, indent=2))
           print(json.dumps(manifest, indent=2))
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(summary_lines) + "\n")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"all_ok={'true' if all_ok else 'false'}\n")
           PY
-        env:
-          REPOSITORY: ${{ inputs.repository }}
-          RECORD_ID: ${{ inputs.record_id }}
-          STATE: ${{ inputs.state }}
-          REQUESTED_SHA: ${{ inputs.commit_sha }}
 
       - name: Upload benchmark results
-        if: always()
+        if: steps.check.outputs.all_ok == 'true'
         uses: actions/upload-artifact@v4
+        timeout-minutes: 10
         with:
           name: sast-${{ inputs.record_id }}-${{ inputs.state }}-${{ inputs.commit_sha }}
           path: |
@@ -285,3 +588,10 @@ jobs:
             target/checked_out_sha.txt
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Fail job if any tool did not succeed
+        if: steps.check.outputs.all_ok != 'true'
+        timeout-minutes: 10
+        run: |
+          echo "One or more SAST tools failed, were skipped, or produced empty output. Final artifact upload was skipped; check job summaries and logs above."
+          exit 1
